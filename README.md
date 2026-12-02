@@ -5,8 +5,9 @@ from a catalogue. Recording a certificate works out its expiry from the certific
 period. CertTrack then reports compliance per employee (compliant, expiring soon or non-compliant,
 with what is missing or expired), and per role and department. A daily job marks expired certificates.
 
-Backend only: a .NET 10 minimal API with EF Core and SQLite, split into Domain, Application,
-Infrastructure and Api projects, with xUnit unit and integration tests.
+Backend only: a TypeScript HTTP API on Node.js with Fastify, Drizzle ORM and SQLite
+(better-sqlite3), split into domain, application, infrastructure and api layers, with Vitest
+unit and integration tests.
 
 ## What is built
 
@@ -56,7 +57,7 @@ Infrastructure and Api projects, with xUnit unit and integration tests.
   date on every change, so employees can be listed by status.
 - **Compliance report** per department and per role, for today or a day up to a year ahead,
   optionally for one department or role. For each department and role it gives the number of
-  employees in each status and the percentage holding everything they need today. Each role also
+  employees in each status and the percentage holding everything they need. Each role also
   shows every required certification split into valid, expiring soon, expired and missing.
   Inactive employees are left out.
 - **Compliance gaps**: a paged list of every required certification that is missing, expired or
@@ -77,15 +78,15 @@ Infrastructure and Api projects, with xUnit unit and integration tests.
   - Status changes are summarised as "Status changed from X to Y".
   - Compliance changes are summarised as "Compliance changed from X to Y".
 - **Domain events**: `CertificationExpiring`, `CertificationExpired` and `EmployeeNonCompliant`
-  (with the missing and expired certifications). They are dispatched after the transaction
-  commits to any registered `IDomainEventHandler<TEvent>`. No handlers are registered yet; they
-  are the hook for the features below.
+  (with the missing and expired certifications). They are published after the transaction
+  commits to any handler registered on the event dispatcher. No handlers are registered yet;
+  they are the hook for the features below.
 - **Lists**: every list endpoint supports filters plus `page` and `pageSize` (max 100). Each
   returns `items`, `page`, `pageSize`, `totalCount`, `totalPages`, `hasPreviousPage` and
   `hasNextPage`.
-- **Optimistic concurrency**: every aggregate has a version number, which also moves on when only
-  its owned items change. Saving a stale copy, such as two role changes for the same employee at
-  once, returns `409 Conflict`.
+- **Concurrency**: every write runs in one SQLite transaction that takes the write lock before it
+  reads. Every aggregate also has a version number, which moves on when only its owned items
+  change, so saving a stale copy returns `409 Conflict`.
 - **Seed data** covering each case above. It is entered as of 30 days ago, and today's run follows.
   - Compliant employees, two employees with a certificate expiring soon, and an employee whose
     certificate the run marks as expired.
@@ -113,41 +114,43 @@ entries and records.
 
 ## Requirements
 
-- .NET 10 SDK (10.0.100 or later)
+- Node.js 22 or later, with npm
 
 ## Build, run and test
 
 From the repository root:
 
 ```bash
-dotnet build
-dotnet test
-dotnet run --project src/CertTrack.Api --launch-profile http
+npm install
+npm run build
+npm test
+npm start
 ```
 
-The API listens on `http://localhost:5084`. On start-up it:
+`npm test` runs the unit and integration tests; `npm run test:unit` and
+`npm run test:integration` run one group, and `npm run typecheck` checks the types of the
+source and the tests. `npm run dev` starts the API from the TypeScript sources without a build.
 
-- applies the EF Core migrations to a SQLite file named `certtrack.db`, created in
-  `src/CertTrack.Api` when started with `dotnet run`;
-- loads the seed data if the database is empty, with dates relative to today.
+The API listens on `http://localhost:5084`. On start-up it applies the migrations in `drizzle/`
+to a SQLite file named `certtrack.db` in the current folder, then loads the seed data if the
+database is empty, with dates relative to today. Delete the file to start over.
 
-Delete the file to start over. The OpenAPI document is at `http://localhost:5084/openapi/v1.json`.
+Settings are read from environment variables:
 
-Settings in `src/CertTrack.Api/appsettings.json`:
-
-| Setting | Default | Meaning |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `ConnectionStrings:CertTrack` | `Data Source=certtrack.db` | SQLite database file |
-| `Database:ApplyMigrations` | `true` | Apply migrations on start-up |
-| `Database:SeedSampleData` | `true` | Load sample data into an empty database |
-| `ComplianceJob:Enabled` | `true` | Run the daily compliance run in the background |
-| `ComplianceJob:CheckInterval` | `01:00:00` | How often the job checks whether today's run has happened |
+| `PORT` | `5084` | Port to listen on |
+| `HOST` | `127.0.0.1` | Address to listen on |
+| `DATABASE_PATH` | `certtrack.db` | SQLite database file |
+| `SEED_SAMPLE_DATA` | `true` | Load sample data into an empty database |
+| `COMPLIANCE_JOB_ENABLED` | `true` | Run the daily compliance run in the background |
+| `COMPLIANCE_JOB_INTERVAL_MINUTES` | `60` | How often the job checks whether today's run has happened (1 to 1440) |
+| `LOG_LEVEL` | `info` | Log level (`fatal`, `error`, `warn`, `info`, `debug`) |
 
-To add a migration after changing the model:
+To add a migration after changing `src/infrastructure/persistence/schema.ts`:
 
 ```bash
-dotnet tool restore
-dotnet ef migrations add <Name> -p src/CertTrack.Infrastructure -s src/CertTrack.Api -o Persistence/Migrations
+npm run db:generate
 ```
 
 ## Example requests
@@ -225,10 +228,10 @@ curl "http://localhost:5084/api/audit?entityType=Employee&entityId=3"
 | GET | `/api/compliance/runs/{id}` | One run |
 | GET | `/api/audit` | Audit entries (`entityType`, `entityId`, `action`, `actor`, `from`, `to`, paging) |
 
-Errors use problem details:
+Errors use problem details (`application/problem+json`):
 
-- `400` for invalid input, with field errors, and for unreadable bodies or query values.
-- `404` for unknown records.
+- `400` for invalid input, with field errors.
+- `404` for unknown records and routes.
 - `409` for invalid status changes, duplicates and stale updates.
 - `422` for broken business rules, with a `code` such as `certification_still_required`.
 
@@ -236,24 +239,27 @@ Errors use problem details:
 
 ```
 src/
-  CertTrack.Domain          Certifications, roles, employees, records, validity, compliance and report calculations
-  CertTrack.Application     Use cases, validation, paging, DTOs
-  CertTrack.Infrastructure  EF Core context, audit trail, event dispatch, daily job, migrations, seed data
-  CertTrack.Api             Minimal API endpoints and error mapping
-tests/
-  CertTrack.UnitTests         Domain and validation rules, no database
-  CertTrack.IntegrationTests  The HTTP API against a real SQLite database
+  domain/          Certifications, roles, employees, records, validity, compliance and report calculations
+  application/     Use cases, request validation, paging, DTOs, repository ports
+  infrastructure/  Drizzle schema and repositories, change tracking with audit, events, daily job, seed data
+  api/             Fastify routes, error mapping, settings, server start-up
+drizzle/           Generated SQL migrations
+test/
+  unit/            Domain and validation rules, no database
+  integration/     The HTTP API against an in-memory SQLite database, including concurrent requests
 ```
 
-Calculation and rule logic lives in plain classes without database access:
+The calculation and rule logic lives in plain classes without database access:
 
-- `CertificationValidity`, `ComplianceCalculator`, `RequirementCatalogue` and
-  `ComplianceReportBuilder`;
-- `RecordHistory`, which handles renewals and revocations;
-- the status transition table.
+- `CertificationValidity`
+- `ComplianceCalculator`
+- `RequirementCatalogue`
+- `ComplianceReportBuilder`
+- `RecordHistory`, which handles renewals and revocations
+- the status transition table
 
-Endpoints only bind the request and call an application service. Times come from `TimeProvider`,
-so tests use a fake clock.
+Routes only read the request and call an application service. Times come from a `Clock`, so
+tests use a manual clock.
 
 ## License
 
