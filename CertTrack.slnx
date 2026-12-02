@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CertTrack.Api/CertTrack.Api.csproj" />
+    <Project Path="src/CertTrack.Application/CertTrack.Application.csproj" />
+    <Project Path="src/CertTrack.Domain/CertTrack.Domain.csproj" />
+    <Project Path="src/CertTrack.Infrastructure/CertTrack.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CertTrack.IntegrationTests/CertTrack.IntegrationTests.csproj" />
+    <Project Path="tests/CertTrack.UnitTests/CertTrack.UnitTests.csproj" />
+  </Folder>
+</Solution>
